@@ -20,6 +20,8 @@ if (!(Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Scree
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'ScreenRest\ScreenRest.lnk'
 if (!(Test-Path $shortcut)) { throw 'Missing Start menu shortcut' }
 $python = Join-Path $root 'python.exe'
+# Use real Windows font metrics and the same platform plugin as installed launches.
+$env:QT_QPA_PLATFORM = 'windows'
 & $python -B -m unittest discover -s "$PWD\tests" -v
 if ($LASTEXITCODE -ne 0) { throw 'Installed runtime failed UI tests' }
 $launcher = Join-Path $root 'ScreenRest.exe'

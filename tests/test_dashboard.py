@@ -178,9 +178,12 @@ class DashboardTests(unittest.TestCase):
                 self.app.processEvents()
                 page = w.pages.currentWidget()
                 area = page if isinstance(page, QScrollArea) else page.findChild(QScrollArea)
-                self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+                detail = (f'page={i} window={w.size()} viewport={area.viewport().size()} '
+                          f'body={area.widget().size()} min={area.widget().minimumSizeHint()} '
+                          f'platform={self.app.platformName()}')
+                self.assertEqual(area.horizontalScrollBar().maximum(), 0, detail)
                 if width == 910:
-                    self.assertEqual(area.verticalScrollBar().maximum(), 0)
+                    self.assertEqual(area.verticalScrollBar().maximum(), 0, detail)
                 if i == 2:
                     self.assertTrue(w.save.isVisible())
                     self.assertTrue(w.rect().contains(w.save.mapTo(w, w.save.rect().bottomRight())))
