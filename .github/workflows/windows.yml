@@ -1,42 +1,154 @@
 name: Windows installer
 on:
   push:
-    branches: [main]
+    branches: [main, ci/trusted-windows-signing]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Sign and release ScreenRest 2.0.2 from main
+        type: boolean
+        default: false
 permissions:
   contents: read
+  actions: read
+env:
+  PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: bash installer/build-linux.sh
+      - name: Require signer configuration for a release
+        if: env.PRODUCTION == 'true'
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          PROJECT: ${{ vars.SIGNPATH_PROJECT }}
+          POLICY: ${{ vars.SIGNPATH_POLICY }}
+          SUBJECT: ${{ vars.SIGNPATH_SUBJECT }}
+        run: |
+          test -n "$TOKEN" && test -n "$ORG" && test -n "$PROJECT" && test -n "$POLICY" && test -n "$SUBJECT" || { echo "Signing identity is incomplete"; exit 1; }
+      - name: Stage 2.0.2 and capture the NSIS uninstaller
+        run: |
+          mkdir -p inner
+          sed -i 's/2\.0\.1/2.0.2/g' screenrest.py installer/{launcher.nsi,setup.nsi,build.py}
+          printf "%s\n" "!uninstfinalize 'cp \"%1\" ../inner/Uninstall.exe' = 0" > installer/hook.nsh
+          sed -i '3i!include "hook.nsh"' installer/setup.nsi
+          bash installer/build-linux.sh
+          cp out/payload/ScreenRest.exe inner/
+          test -s inner/Uninstall.exe
+      - uses: actions/upload-artifact@v4
+        id: inner
+        with:
+          name: unsigned-programs
+          path: inner/*.exe
+          retention-days: 1
+      - name: Sign launcher and uninstaller
+        if: env.PRODUCTION == 'true'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          artifact-configuration-slug: screenrest-programs
+          github-artifact-id: ${{ steps.inner.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: programs
+      - name: Embed the returned programs before signing setup
+        run: |
+          if [ "$PRODUCTION" != true ]; then cp -r inner programs; fi
+          test -s programs/Uninstall.exe
+          cp programs/ScreenRest.exe out/payload/
+          printf "%s\n" "!uninstfinalize 'cp ../programs/Uninstall.exe \"%1\"' = 0" > installer/hook.nsh
+          export NSISDIR="$PWD/out/nsis/usr/share/nsis"
+          out/nsis/usr/bin/makensis -V2 installer/setup.nsi
+          (cd programs && sha256sum ScreenRest.exe Uninstall.exe) > programs.sha256
+      - uses: actions/upload-artifact@v4
+        id: setup
+        with:
+          name: unsigned-setup
+          path: out/ScreenRest_2.0.2_Setup_x64.exe
+          retention-days: 1
+      - name: Sign installer
+        if: env.PRODUCTION == 'true'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          artifact-configuration-slug: screenrest-setup
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: candidate
+      - name: Hash final installer
+        run: |
+          if [ "$PRODUCTION" != true ]; then mkdir candidate; cp out/*.exe candidate/; fi
+          cp programs.sha256 candidate/
+          cd candidate
+          sha256sum ScreenRest_2.0.2_Setup_x64.exe > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ScreenRest-x64
-          path: |
-            out/*.exe
-            out/SHA256SUMS.txt
-          if-no-files-found: error
+          name: candidate
+          path: candidate/
+          retention-days: 2
   verify:
     runs-on: windows-latest
     needs: build
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: ScreenRest-x64
+          name: candidate
           path: out
-      - shell: pwsh
-        run: ./installer/test-windows.ps1
+      - name: Verify Windows trust, timestamps, installed files and lifecycle
+        shell: pwsh
+        env:
+          EXPECTED_SUBJECT: ${{ vars.SIGNPATH_SUBJECT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert-ReleaseTrust([string]$Path) {
+            $s = Get-AuthenticodeSignature -LiteralPath $Path
+            if ($s.Status -ne 'Valid' -or $s.SignatureType -ne 'Authenticode' -or
+                !$s.TimeStamperCertificate -or !$env:EXPECTED_SUBJECT -or
+                $s.SignerCertificate.Subject -cne $env:EXPECTED_SUBJECT) {
+              throw "Untrusted, wrong publisher or missing timestamp: $Path ($($s.Status))"
+            }
+          }
+          function Check-Program([string]$Path) {
+            if ($env:PRODUCTION -eq 'true') { Assert-ReleaseTrust $Path; return }
+            $rejected = $false
+            try { Assert-ReleaseTrust $Path } catch { $rejected = $true }
+            if (!$rejected -or (Get-AuthenticodeSignature $Path).Status -ne 'NotSigned') { throw 'Unsigned control failed' }
+            Write-Host "PASS Release gate rejected unsigned $Path"
+          }
+          Check-Program "$PWD\out\ScreenRest_2.0.2_Setup_x64.exe"
+          $test = Get-Content installer/test-windows.ps1 -Raw
+          $marker = '$python = Join-Path'
+          if (!$test.Contains($marker)) { throw 'Windows test integration point missing' }
+          $check = @'
+          $manifest = Get-Content out/programs.sha256
+          if ($manifest.Count -ne 2) { throw 'Expected both programs' }
+          foreach ($name in 'ScreenRest.exe','Uninstall.exe') {
+            $path = Join-Path $root $name
+            $digest = (Get-FileHash $path -Algorithm SHA256).Hash
+            if ($manifest -notcontains "$digest  $name") { throw "Payload differs: $name" }
+            Check-Program $path
+          }
+          '@
+          $test.Replace('2.0.1','2.0.2').Replace($marker, $check + [Environment]::NewLine + $marker) | Set-Content installer/verify-release.ps1
+          ./installer/verify-release.ps1
   release:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[release 2.0.1]')
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: verify
     runs-on: ubuntu-24.04
     permissions:
@@ -44,12 +156,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: ScreenRest-x64
+          name: candidate
           path: out
-      - name: Publish the tested installer and checksum
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd out
           sha256sum --check SHA256SUMS.txt
-          gh release create v2.0.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ScreenRest 2.0.1 for Windows x64" --notes "Per-user offline installer with bundled Python and Qt, automatic installation check, Start menu and desktop shortcuts, and uninstaller. Unsigned. Quit any earlier copy from the tray first. Your existing settings and history are retained." *.exe SHA256SUMS.txt
+          gh release create v2.0.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ScreenRest 2.0.2 for Windows x64" --notes "Signed offline installer for ScreenRest eye and movement reminders. [Code signing policy](https://github.com/rahulroygleena/ScreenRest#code-signing-policy)" ScreenRest_2.0.2_Setup_x64.exe SHA256SUMS.txt
