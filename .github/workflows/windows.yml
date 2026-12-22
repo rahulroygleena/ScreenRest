@@ -1,0 +1,55 @@
+name: Windows installer
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash installer/build-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenRest-x64
+          path: |
+            out/*.exe
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+  verify:
+    runs-on: windows-latest
+    needs: build
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScreenRest-x64
+          path: out
+      - shell: pwsh
+        run: ./installer/test-windows.ps1
+  release:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[release 2.0.1]')
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScreenRest-x64
+          path: out
+      - name: Publish the tested installer and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          sha256sum --check SHA256SUMS.txt
+          gh release create v2.0.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ScreenRest 2.0.1 for Windows x64" --notes "Per-user offline installer with bundled Python and Qt, automatic installation check, Start menu and desktop shortcuts, and uninstaller. Unsigned. Quit any earlier copy from the tray first. Your existing settings and history are retained." *.exe SHA256SUMS.txt
