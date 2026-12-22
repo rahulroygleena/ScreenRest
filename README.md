@@ -6,9 +6,24 @@ A Windows desktop app for eye and movement reminders. It works offline and store
 
 ## Install on Windows 10 or 11 x64
 
-Download the setup EXE from [Releases](https://github.com/rahulroygleena/ScreenRest/releases). Quit any old copy from the tray before installation. Setup includes Python and Qt, installs for your account, and runs an offline check with temporary data. The installer is unsigned.
+Download the setup EXE from [Releases](https://github.com/rahulroygleena/ScreenRest/releases). Quit any old copy from the tray before installation. Setup includes Python and Qt, installs for your account, and runs an offline check with temporary data. Version 2.0.1 is unsigned. Check any warning carefully. If Windows reports a specific threat, stop and report the detection name.
 
 Use the Start menu or desktop shortcut to open ScreenRest. The Start menu also contains the installation check report and uninstaller. To change an existing startup entry to the new location, disable startup, save, then enable it and save again. Uninstalling keeps your preferences and history.
+
+## Code signing policy
+
+**Status** — Trusted signing is awaiting provider onboarding. The existing 2.0.1 release has no verified publisher. This project has no approved certificate or sponsorship to announce.
+
+[rahulroygleena](https://github.com/rahulroygleena) is the repository maintainer, reviewer and release approver. External changes require review before signing. Production signing is manual from main. The release workflow checks the expected signer, Windows trust, timestamps and installed file hashes. It never requests new signatures for bundled third-party libraries. Ordinary CI builds are unsigned test artifacts.
+
+**Privacy** — The installed program works offline. Settings and usage counts remain in the local Windows profile. ScreenRest sends no telemetry. Installing from source downloads dependencies during setup.
+
+### Configure signing for 2.0.2
+
+1. Apply through [SignPath Foundation](https://signpath.org/apply) or use a SignPath project with a publicly trusted certificate. After approval, update this policy with the actual issuer and provider attribution. Configure the GitHub integration to accept only reviewed main-branch builds of the Windows installer workflow and require manual signing approval.
+2. Configure two ZIP artifact configurations with timestamped SHA-256 Authenticode signing. Restrict **screenrest-programs** to ScreenRest.exe and Uninstall.exe and **screenrest-setup** to ScreenRest_2.0.2_Setup_x64.exe. Require ProductName ScreenRest and ProductVersion 2.0.2.0. Reject unexpected files.
+3. In repository Actions settings add SIGNPATH_API_TOKEN as a **secret** with request-only access. Set SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT, SIGNPATH_POLICY and SIGNPATH_SUBJECT as variables. The subject must exactly match the expected Windows signing certificate subject. Never commit tokens or private keys.
+4. Trigger **Windows installer** from main with **publish** selected. Review the commit and both requests before approving. Only the final verified installer and SHA-256 checksum go to Releases.
 
 ## Open-source license
 
