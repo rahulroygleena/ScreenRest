@@ -1,0 +1,103 @@
+name: Test published ScreenRest 2.0.1
+on:
+  push:
+    branches: [test/windows-release-2.0.1]
+permissions:
+  contents: read
+jobs:
+  installed-release:
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the public installer and verify its release digest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item out -ItemType Directory | Out-Null
+          $file = 'ScreenRest_2.0.1_Setup_x64.exe'
+          $url = 'https://github.com/rahulroygleena/ScreenRest/releases/download/v2.0.1'
+          Invoke-WebRequest "$url/$file" -OutFile "out/$file"
+          Invoke-WebRequest "$url/SHA256SUMS.txt" -OutFile out/SHA256SUMS.txt
+          $hash = (Get-FileHash "out/$file" -Algorithm SHA256).Hash
+          if ($hash -ne 'ffee3ff82a0f8f22c539756b510c89ecbd4301d0f1f4a652ef784abce0f08f2a') {
+            throw 'The downloaded installer differs from the original verified build.'
+          }
+          Write-Host "PASS Published installer SHA-256 $hash"
+      - name: Install, run the original suite, open the dashboard and uninstall
+        shell: pwsh
+        run: ./installer/test-windows.ps1
+      - name: Reinstall and check a real countdown, settings and history across removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'CI only' }
+          $root = Join-Path $env:LOCALAPPDATA 'Programs\ScreenRest'
+          $setup = Join-Path $PWD 'out\ScreenRest_2.0.1_Setup_x64.exe'
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Second installation failed' }
+          $python = Join-Path $root 'python.exe'
+          $env:QT_QPA_PLATFORM = 'windows'
+          @'
+          import json, time, sys
+          from pathlib import Path
+          from datetime import date
+          import screenrest as sr
+          assert Path(sr.__file__).resolve().parent == Path(sys.executable).resolve().parent
+          app = sr.QApplication([])
+          app.setStyle('Fusion')
+          app.setStyleSheet(sr.STYLE)
+          app.setQuitOnLastWindowClosed(False)
+          w = sr.Window()
+          w.show()
+          app.processEvents()
+          assert app.platformName() == 'windows'
+          assert w.isVisible()
+          w.show_page(2)
+          w.controls['duration'].setValue(10)
+          w.controls['eye'].setValue(1)
+          w.controls['idle'].setChecked(False)
+          w.controls['sound'].setChecked(False)
+          w.save.click()
+          assert sr.load_settings()['duration'] == 10
+          w.show_page(0)
+          today = str(date.today())
+          def total():
+              return sr.load_history().get(today, {}).get('completed', 0)
+          before = total()
+          w.clock.eye = 59.5
+          start = time.monotonic()
+          while w.dialog is None and time.monotonic() - start < 5:
+              app.processEvents()
+              time.sleep(0.02)
+          assert w.dialog and w.dialog.kind == 'eye'
+          w.dialog.start.click()
+          start = time.monotonic()
+          while w.dialog is not None and time.monotonic() - start < 18:
+              app.processEvents()
+              time.sleep(0.02)
+          elapsed = time.monotonic() - start
+          assert w.dialog is None and 9.9 <= elapsed < 18, elapsed
+          assert total() == before + 1
+          print(f'PASS Automatic eye prompt and real countdown ({elapsed:.2f} seconds), completion saved')
+          w.open_break('movement')
+          w.dialog.snooze.click()
+          assert w.clock.snooze_until > time.monotonic()
+          w.cancel_snooze.click()
+          assert not w.clock.snooze_until
+          print('PASS Movement snooze and cancellation')
+          w.timer.stop()
+          w.tray.hide()
+          w.hide()
+          '@ | & $python -B -
+          if ($LASTEXITCODE -ne 0) { throw 'Real countdown check failed' }
+          $profileDir = Join-Path $env:APPDATA ScreenRest
+          $files = @("$profileDir\settings.json", "$profileDir\history.json")
+          $before = (Get-FileHash -Path $files).Hash -join ','
+          $p = Start-Process -FilePath "$root\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          for ($i=0; $i -lt 15 -and (Test-Path "$root\ScreenRest.exe"); $i++) { Start-Sleep 1 }
+          if ($p.ExitCode -ne 0 -or (Test-Path "$root\ScreenRest.exe")) { throw 'Second uninstall failed' }
+          if (((Get-FileHash -Path $files).Hash -join ',') -ne $before) { throw 'Saved profile changed' }
+          Write-Host 'PASS Settings and history preserved byte for byte after uninstall'
